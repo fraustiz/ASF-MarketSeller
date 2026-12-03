@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using ArchiSteamFarm.Core;
 using ArchiSteamFarm.Plugins.Interfaces;
@@ -20,7 +21,7 @@ namespace ArchiSteamFarm.CustomPlugins.MarketSeller;
 internal sealed record BotState(bool ConfigPresent, MarketSellerConfig? Config, string? ConfigError, BotMarketSeller? Seller);
 
 [Export(typeof(IPlugin))]
-internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotCommand2, IBotModules, IPluginUpdates, IWebInterface {
+internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotCommand, IBotModules, IPluginUpdates, IWebInterface {
 	// Set from the release tag by GitHub Actions, see Directory.Build.props
 	internal static Version PluginVersion => typeof(MarketSellerPlugin).Assembly.GetName().Version ?? throw new InvalidOperationException(nameof(PluginVersion));
 
@@ -52,7 +53,7 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 
 	// Lets ASF update the plugin from the GitHub releases: the page's update button, the updateplugins command, or PluginsUpdateList in ASF.json.
 	// Implemented here rather than through IGitHubPluginUpdates, which asks api.github.com and fails once its anonymous quota is used up.
-	public async Task<Uri?> GetTargetReleaseURL(Version asfVersion, string asfVariant, bool asfUpdate, GlobalConfig.EUpdateChannel updateChannel, bool forced) {
+	public async Task<Uri?> GetTargetReleaseURL(Version asfVersion, string asfVariant, bool asfUpdate, EUpdateChannel updateChannel, bool forced, CancellationToken cancellationToken = default) {
 		LatestRelease latest = await UpdateChecker.GetLatestReleaseAsync().ConfigureAwait(false);
 
 		if (latest is not { Version: { } latestVersion, Tag: { } tag }) {
@@ -72,7 +73,7 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 		return UpdateChecker.GetDownloadURL(tag);
 	}
 
-	public async Task<string?> OnBotCommand(Bot bot, EAccess access, string message, string[] args, ulong steamID = 0) {
+	public async Task<string?> OnBotCommand(Bot bot, EBotUserAccess access, string message, string[] args, ulong steamID = 0, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentNullException.ThrowIfNull(args);
 
@@ -95,24 +96,24 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 		}
 
 		if (args.Length == 1) {
-			return access >= EAccess.Master ? Commands.FormatBotResponse(await Execute(bot, operation).ConfigureAwait(false), bot.BotName) : null;
+			return access >= EBotUserAccess.Master ? Commands.FormatBotResponse(await Execute(bot, operation).ConfigureAwait(false), bot.BotName) : null;
 		}
 
 		string botNames = Utilities.GetArgsAsText(args, 1, ",");
 		HashSet<Bot>? bots = Bot.GetBots(botNames);
 
 		if ((bots == null) || (bots.Count == 0)) {
-			return access >= EAccess.Owner ? Commands.FormatStaticResponse($"Aucun bot trouvé : {botNames}") : null;
+			return access >= EBotUserAccess.Owner ? Commands.FormatStaticResponse($"Aucun bot trouvé : {botNames}") : null;
 		}
 
-		IList<string?> results = await Utilities.InParallel(bots.Select(target => ExecuteWithAccess(target, Commands.GetProxyAccess(target, access, steamID), operation))).ConfigureAwait(false);
+		IList<string?> results = await Utilities.InParallel(bots.Select(target => ExecuteWithAccess(target, Commands.GetProxyAccess(target, access, steamID), operation)), cancellationToken).ConfigureAwait(false);
 
 		List<string> responses = [.. results.Where(static result => !string.IsNullOrEmpty(result)).Select(static result => result!)];
 
 		return responses.Count > 0 ? string.Join(Environment.NewLine, responses) : null;
 	}
 
-	public Task OnBotDestroy(Bot bot) {
+	public Task OnBotDestroy(Bot bot, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		RemoveState(bot);
@@ -120,7 +121,7 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 		return Task.CompletedTask;
 	}
 
-	public Task OnBotFarmingFinished(Bot bot, bool farmedSomething) {
+	public Task OnBotFarmingFinished(Bot bot, bool farmedSomething, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		if (farmedSomething && TryGetSeller(bot, out BotMarketSeller? seller) && seller.Config.SellOnFarmingFinished) {
@@ -130,13 +131,13 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 		return Task.CompletedTask;
 	}
 
-	public Task OnBotFarmingStarted(Bot bot) => Task.CompletedTask;
+	public Task OnBotFarmingStarted(Bot bot, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-	public Task OnBotFarmingStopped(Bot bot) => Task.CompletedTask;
+	public Task OnBotFarmingStopped(Bot bot, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-	public Task OnBotInit(Bot bot) => Task.CompletedTask;
+	public Task OnBotInit(Bot bot, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-	public Task OnBotInitModules(Bot bot, IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null) {
+	public Task OnBotInitModules(Bot bot, IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		RemoveState(bot);
@@ -176,7 +177,7 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 		return Task.CompletedTask;
 	}
 
-	public Task OnLoaded() {
+	public Task OnLoaded(CancellationToken cancellationToken = default) {
 		ASF.ArchiLogger.LogGenericInfo($"{nameof(MarketSeller)} v{Version} chargé");
 
 		return Task.CompletedTask;
@@ -221,7 +222,7 @@ internal sealed class MarketSellerPlugin : IBot, IBotCardsFarmerInfo, IBotComman
 		return operation.HasValue ? await seller.ExecuteAsync(operation.Value).ConfigureAwait(false) : seller.GetStatus();
 	}
 
-	private static async Task<string?> ExecuteWithAccess(Bot bot, EAccess access, EOperation? operation) => access >= EAccess.Master ? Commands.FormatBotResponse(await Execute(bot, operation).ConfigureAwait(false), bot.BotName) : null;
+	private static async Task<string?> ExecuteWithAccess(Bot bot, EBotUserAccess access, EOperation? operation) => access >= EBotUserAccess.Master ? Commands.FormatBotResponse(await Execute(bot, operation).ConfigureAwait(false), bot.BotName) : null;
 
 	private static BotOverview GetBotOverview(Bot bot) {
 		BotState? state = States.GetValueOrDefault(bot);

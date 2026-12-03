@@ -186,7 +186,7 @@ Les commandes font la même chose que les boutons de la page. À envoyer dans le
 
 ## Développement
 
-Il faut le SDK .NET 10. Le premier build télécharge `ArchiSteamFarm.dll` depuis la release officielle d'ASF indiquée par `ASFVersion` dans `Directory.Build.props`. Ce DLL ne sert qu'à la compilation : à l'exécution, c'est celui d'ASF qui est utilisé.
+Il faut le SDK .NET 11 (ASF 7). Le premier build télécharge `ArchiSteamFarm.dll` depuis la release officielle d'ASF indiquée par `ASFVersion` dans `Directory.Build.props`. Ce DLL ne sert qu'à la compilation : à l'exécution, c'est celui d'ASF qui est utilisé.
 
 ```
 dotnet test ArchiSteamFarm.CustomPlugins.MarketSeller.Tests
@@ -197,7 +197,7 @@ dotnet publish ArchiSteamFarm.CustomPlugins.MarketSeller -c Release -o out
 
 L'image Docker `latest` d'ASF est une version allégée (« trimmed ») : les méthodes .NET qu'ASF n'utilise pas lui-même en sont retirées, et un plugin qui en appelle une plante à l'exécution. La conversion JSON automatique de .NET y est aussi désactivée. Le plugin n'utilise donc que des méthodes présentes dans cette version, et indique explicitement à .NET comment convertir le JSON.
 
-À chaque build, GitHub Actions compile un ASF allégé, puis vérifie avec `tools/TrimCheck` que chaque type et méthode utilisés par le plugin y existent. Pour le faire à la main (il faut un SDK .NET 10 assez récent pour compiler ASF, 10.0.4xx ou plus) :
+À chaque build, GitHub Actions compile un ASF allégé, puis vérifie avec `tools/TrimCheck` que chaque type et méthode utilisés par le plugin y existent. Pour le faire à la main (il faut le SDK .NET 11 pour compiler ASF 7) :
 
 ```
 git clone --depth 1 --branch <ASFVersion> https://github.com/JustArchiNET/ArchiSteamFarm.git asf-src

@@ -52,7 +52,7 @@ internal static class UpdateChecker {
 			return new LatestRelease(null, null, "ASF n'a pas fini de démarrer");
 		}
 
-		BasicResponse? response = await webBrowser.UrlHead(LatestReleasePage, requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.ReturnServerErrors, maxTries: 2).ConfigureAwait(false);
+		BasicResponse? response = await webBrowser.UrlHead(LatestReleasePage, requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.ReturnServerErrors, maxTries: 2).ConfigureAwait(false);
 
 		if (response == null) {
 			return new LatestRelease(null, null, "GitHub ne répond pas, vérifie la connexion d'ASF à Internet");
