@@ -13,8 +13,8 @@
 
 	<!-- Compile-time only, ASF provides them at runtime -->
 	<ItemGroup>
-		<PackageReference Include="SteamKit2" Version="3.4.0" IncludeAssets="compile" />
-		<PackageReference Include="System.Composition.AttributedModel" Version="10.0.12" IncludeAssets="compile" />
+		<PackageReference Include="SteamKit2" Version="4.0.0-beta.2" IncludeAssets="compile" />
+		<PackageReference Include="System.Composition.AttributedModel" Version="11.0.0" IncludeAssets="compile" />
 		<Reference Include="ArchiSteamFarm" HintPath="$(ASFAssemblyPath)" Private="false" />
 	</ItemGroup>
 

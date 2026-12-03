@@ -33,7 +33,7 @@ internal static class BotConfigWriter {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentNullException.ThrowIfNull(config);
 
-		string filePath = Bot.GetFilePath(bot.BotName, Bot.EFileType.Config);
+		string filePath = Bot.GetFilePath(bot.BotName, EBotFileType.Config);
 
 		if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) {
 			return "fichier de config du bot introuvable";

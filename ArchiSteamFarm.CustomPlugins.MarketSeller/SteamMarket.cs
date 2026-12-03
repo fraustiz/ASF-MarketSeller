@@ -43,7 +43,7 @@ internal static partial class SteamMarket {
 	private const byte ListingsPageSize = 100;
 
 	// Steam answers market errors (e.g. sellitem failures) with 4xx/5xx codes and a JSON body we want to read, and a single try is enough
-	private const WebBrowser.ERequestOptions ErrorTolerantOptions = WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.ReturnServerErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors;
+	private const EWebRequestOptions ErrorTolerantOptions = EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.ReturnServerErrors | EWebRequestOptions.AllowInvalidBodyOnErrors;
 
 	private static readonly Uri CommunityURL = ArchiWebHandler.SteamCommunityURL;
 
@@ -53,7 +53,7 @@ internal static partial class SteamMarket {
 	private static readonly KeyValuePair<string, string>[] ClassicMarketHeaders = [new("Cookie", "bMarketOptOut=1")];
 
 	// Market writes go through Steam's web application firewall, which wants browser-like headers, and are never retried to avoid duplicates
-	private const WebBrowser.ERequestOptions MarketWriteOptions = ErrorTolerantOptions | WebBrowser.ERequestOptions.SteamWafWorkarounds;
+	private const EWebRequestOptions MarketWriteOptions = ErrorTolerantOptions | EWebRequestOptions.SteamWafWorkarounds;
 	private static readonly SemaphoreSlim RequestsSemaphore = new(1, 1);
 
 	internal static DateTime RateLimitedUntil { get; private set; } = DateTime.MinValue;
@@ -66,7 +66,7 @@ internal static partial class SteamMarket {
 
 		Uri request = new(CommunityURL, $"/market/listings/{Asset.SteamAppID}/{Uri.EscapeDataString(marketHashName)}");
 
-		StreamResponse? response = await Throttled(delay, () => bot.ArchiWebHandler.WebBrowser.UrlGetToStream(request, ClassicMarketHeaders, requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.ReturnServerErrors | WebBrowser.ERequestOptions.SteamWafWorkarounds)).ConfigureAwait(false);
+		StreamResponse? response = await Throttled(delay, () => bot.ArchiWebHandler.WebBrowser.UrlGetToStream(request, ClassicMarketHeaders, requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.ReturnServerErrors | EWebRequestOptions.SteamWafWorkarounds)).ConfigureAwait(false);
 
 		if (response == null) {
 			return null;
@@ -191,7 +191,7 @@ internal static partial class SteamMarket {
 		Uri request = new(CommunityURL, $"/market/removelisting/{listingID}");
 		Uri referer = new(CommunityURL, "/market/");
 
-		return await Throttled(delay, () => bot.ArchiWebHandler.UrlPostWithSession(request, referer: referer, requestOptions: WebBrowser.ERequestOptions.SteamWafWorkarounds, maxTries: 1)).ConfigureAwait(false);
+		return await Throttled(delay, () => bot.ArchiWebHandler.UrlPostWithSession(request, referer: referer, requestOptions: EWebRequestOptions.SteamWafWorkarounds, maxTries: 1)).ConfigureAwait(false);
 	}
 
 	internal static async Task<SellResult> SellItemAsync(Bot bot, ulong assetID, uint amount, uint sellerPrice, ushort delay) {
