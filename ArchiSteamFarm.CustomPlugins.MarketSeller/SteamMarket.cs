@@ -329,7 +329,7 @@ internal static partial class SteamMarket {
 		};
 	}
 
-	[GeneratedRegex(@"<span[^>]*\btitle=""[^""]*""[^>]*>\s*\(?(?<price>[^<()]*?\d[^<()]*?)\)?\s*</span>", RegexOptions.CultureInvariant)]
+	[GeneratedRegex(@"<span[^>]*\stitle=""[^""]*""[^>]*>\s*\(?(?<price>[^<()]*?\d[^<()]*?)\)?\s*</span>", RegexOptions.CultureInvariant)]
 	private static partial Regex ListingPriceRegex();
 
 	private static List<OwnListing> ParseListingsHtml(JsonElement json, string html) {
