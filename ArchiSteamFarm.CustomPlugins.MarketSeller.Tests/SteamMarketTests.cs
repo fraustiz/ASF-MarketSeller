@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using ArchiSteamFarm.Steam.Data;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -18,97 +18,94 @@ internal sealed class SteamMarketTests {
 	}
 
 	[TestMethod]
-	public void ListingsAreParsedFromHtml() {
-		const string html = """
-			<div class="market_listing_row market_recent_listing_row listing_123" id="mylisting_123">
-				<div class="market_listing_right_cell market_listing_my_price">
-					<span class="market_table_value">
-						<span class="market_listing_price">
-							<span style="display: inline-block">
-								<span title="This is the price the buyer pays.">0,10€</span>
-								<br>
-								<span title="This is how much you will receive." style="color: #AFAFAF">(0,08€)</span>
-							</span>
-						</span>
-					</span>
-				</div>
-				<a href="javascript:RemoveMarketListing('mylisting', '123', 753, '6', '456')" class="item_market_action_button">Remove</a>
-			</div>
-			""";
-
-		string json = JsonSerializer.Serialize(new Dictionary<string, object> {
-			["success"] = true,
-			["total_count"] = 1,
-			["results_html"] = html,
-			["assets"] = new Dictionary<string, object> { ["753"] = new Dictionary<string, object> { ["6"] = new Dictionary<string, object> { ["456"] = new Dictionary<string, string> { ["market_hash_name"] = "440-Scout" } } } }
-		});
-
-		AssertSingleListing(json, new OwnListing(123, 753, 6, 456, "440-Scout", 10, 8) { RealAppID = 440 });
-	}
-
-	[TestMethod]
-	public void ListingsAreParsedFromJson() {
+	public void ListingsAreParsed() {
 		const string json = """
 			{
-				"success": true,
-				"total_count": 2,
-				"listings": [
-					{ "listingid": "123", "price": 8, "fee": 2, "asset": { "appid": 753, "contextid": "6", "id": "456", "amount": "1", "market_hash_name": "440-Scout" } }
-				],
-				"assets": {}
-			}
-			""";
-
-		AssertSingleListing(json, new OwnListing(123, 753, 6, 456, "440-Scout", 10, 8) { RealAppID = 440 });
-	}
-
-	[TestMethod]
-	public void ListingsTakeHashNameFromAssetsWhenMissing() {
-		const string json = """
-			{
-				"success": true,
-				"listings": [
-					{ "listingid": 123, "price": "8", "fee": "2", "asset": { "appid": "753", "contextid": "6", "id": "456" } }
-				],
-				"assets": { "753": { "6": { "456": { "market_hash_name": "440-Scout" } } } }
-			}
-			""";
-
-		AssertSingleListing(json, new OwnListing(123, 753, 6, 456, "440-Scout", 10, 8) { RealAppID = 440 });
-	}
-
-	[TestMethod]
-	public void ListingsCarryTheItemDescription() {
-		const string json = """
-			{
-				"success": true,
-				"listings": [
+				"eResult": 1,
+				"cTotal": 9,
+				"rgItems": [
 					{
-						"listingid": "123", "price": 8, "fee": 2,
-						"asset": { "appid": 753, "contextid": "6", "id": "456", "market_hash_name": "620-:cake:", "name": ":cake:", "type": "Portal 2 Uncommon Emoticon", "icon_url": "abc", "market_fee_app": 620 }
+						"listing": { "listingid": "123", "price": "64", "fee": "9", "asset": { "appid": 753, "contextid": "6", "id": "456", "amount": "1" } },
+						"description": { "appid": 753, "market_hash_name": "1581770-The Circle (Foil)", "name": "The Circle (Foil)", "type": "SpellForce: Conquest of Eo Foil Trading Card", "icon_url": "abc", "market_fee_app": 1581770 },
+						"market_low": 72
 					}
 				]
 			}
 			""";
 
-		AssertSingleListing(json, new OwnListing(123, 753, 6, 456, "620-:cake:", 10, 8) { IconHash = "abc", Name = ":cake:", Rarity = EAssetRarity.Uncommon, RealAppID = 620, Type = EAssetType.Emoticon });
+		using JsonDocument document = JsonDocument.Parse(json);
+
+		ListingsPage? page = SteamMarket.ParseListings(document.RootElement);
+
+		Assert.IsNotNull(page);
+		Assert.AreEqual(9U, page.TotalCount);
+		Assert.HasCount(1, page.Listings);
+		Assert.AreEqual(new OwnListing(123, 753, 6, 456, "1581770-The Circle (Foil)", 73, 64) { IconHash = "abc", Name = "The Circle (Foil)", Rarity = EAssetRarity.Common, RealAppID = 1581770, Type = EAssetType.FoilTradingCard }, page.Listings[0]);
+	}
+
+	[TestMethod]
+	public void ListingsWithoutDescriptionKeepTheirIDs() {
+		const string json = """{ "eResult": 1, "rgItems": [ { "listing": { "listingid": 123, "price": 8, "fee": 2, "asset": { "appid": "753", "contextid": "6", "id": "456" } } } ] }""";
+
+		using JsonDocument document = JsonDocument.Parse(json);
+
+		ListingsPage? page = SteamMarket.ParseListings(document.RootElement);
+
+		Assert.IsNotNull(page);
+		Assert.AreEqual(1U, page.TotalCount);
+		Assert.AreEqual(new OwnListing(123, 753, 6, 456, null, 10, 8), page.Listings[0]);
 	}
 
 	[TestMethod]
 	public void UnknownListingsFormatIsRejected() {
-		using JsonDocument document = JsonDocument.Parse("""{"success": true}""");
+		using JsonDocument document = JsonDocument.Parse("""{"eResult": 1}""");
 
 		Assert.IsNull(SteamMarket.ParseListings(document.RootElement));
 	}
 
-	private static void AssertSingleListing(string json, OwnListing expected) {
+	[TestMethod]
+	public void OrderBookIsParsedWithCumulativeQuantities() {
+		const string json = """{ "success": true, "data": { "amtMaxBuyOrder": 40, "amtMinSellOrder": 72, "eCurrency": 3, "rgCompactBuyOrders": [40, 1, 37, 1], "rgCompactSellOrders": [72, 1, 73, 2, 74, 5] } }""";
+
 		using JsonDocument document = JsonDocument.Parse(json);
 
-		List<OwnListing>? listings = SteamMarket.ParseListings(document.RootElement);
+		OrderHistogram? book = SteamMarket.ParseOrderBook(document.RootElement, out uint? currency);
 
-		Assert.IsNotNull(listings);
-		Assert.HasCount(1, listings);
-		Assert.AreEqual(expected, listings[0]);
+		Assert.IsNotNull(book);
+		Assert.AreEqual(3U, currency);
+		Assert.AreEqual(40U, book.HighestBuyOrder);
+		Assert.AreEqual(72U, book.LowestSellOrder);
+		CollectionAssert.AreEqual(new[] { new SellOrderLevel(72, 1), new SellOrderLevel(73, 3), new SellOrderLevel(74, 8) }, book.SellOrderGraph.ToArray());
+	}
+
+	[TestMethod]
+	public void EmptyOrderBookHasNoPrices() {
+		using JsonDocument document = JsonDocument.Parse("""{ "success": true, "data": { "eCurrency": 3, "cBuyOrders": 0, "cSellOrders": 0 } }""");
+
+		OrderHistogram? book = SteamMarket.ParseOrderBook(document.RootElement, out _);
+
+		Assert.IsNotNull(book);
+		Assert.IsNull(book.HighestBuyOrder);
+		Assert.IsNull(book.LowestSellOrder);
+		Assert.IsEmpty(book.SellOrderGraph);
+	}
+
+	[TestMethod]
+	public void FailedOrderBookIsRejected() {
+		using JsonDocument document = JsonDocument.Parse("""{ "success": false }""");
+
+		Assert.IsNull(SteamMarket.ParseOrderBook(document.RootElement, out _));
+	}
+
+	[TestMethod]
+	public void JsonStringsAreEscaped() {
+		const string name = "753-\"Quoted\" \\ name\n";
+
+		Assert.AreEqual("\"753-\\\"Quoted\\\" \\\\ name\\u000a\"", SteamMarket.EncodeJsonString(name));
+
+		using JsonDocument document = JsonDocument.Parse(SteamMarket.EncodeJsonString(name));
+
+		Assert.AreEqual(name, document.RootElement.GetString());
 	}
 }
 #pragma warning restore CA1812 // False positive, the class is used during MSTest

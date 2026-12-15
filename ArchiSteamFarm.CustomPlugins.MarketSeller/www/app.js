@@ -1326,7 +1326,7 @@
 				h('details', { class: 'ms-details' },
 					h('summary', null, 'Réglages avancés'),
 					h('div', { class: 'ms-grid' },
-						field('Country', 'Pays', h('input', { class: 'ms-input', id: id('Country'), maxlength: 2, name: 'Country', type: 'text', value: config.Country || 'FR' }), 'Code à 2 lettres envoyé à Steam pour lire le carnet d\'ordres.'),
+						field('Country', 'Pays', h('input', { class: 'ms-input', id: id('Country'), maxlength: 2, name: 'Country', type: 'text', value: config.Country || 'FR' }), 'Inutilisé depuis le nouveau marché Steam (décembre 2026), le carnet d\'ordres suit la devise du portefeuille.'),
 						field('RequestDelay', 'Pause entre deux requêtes au marché', h('div', { class: 'ms-affix' }, numberInput('RequestDelay', (config.RequestDelayMilliseconds || 3000) / 1000, { max: 60, min: 0, step: 0.5 }), h('span', { class: 'ms-affix__unit' }, 's')), 'Augmente-la si Steam limite souvent les requêtes.'),
 					),
 				),

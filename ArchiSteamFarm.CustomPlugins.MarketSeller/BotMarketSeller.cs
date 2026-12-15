@@ -198,20 +198,6 @@ internal sealed class BotMarketSeller : IDisposable {
 		};
 	}
 
-	private async Task<ulong?> GetItemNameIDAsync(string marketHashName) {
-		if (ItemCache.Get(marketHashName) is { NameID: > 0 } cachedItem) {
-			return cachedItem.NameID;
-		}
-
-		ulong? nameID = await SteamMarket.GetItemNameIDAsync(Bot, marketHashName, Config.RequestDelayMilliseconds).ConfigureAwait(false);
-
-		if (nameID.HasValue) {
-			ItemCache.SetNameID(marketHashName, nameID.Value);
-		}
-
-		return nameID;
-	}
-
 	private async Task<QuoteResult> GetQuoteAsync(string marketHashName, IReadOnlyDictionary<uint, uint>? ownPrices) {
 		PricingConfig pricing = Config.Pricing;
 		ushort delay = Config.RequestDelayMilliseconds;
@@ -231,13 +217,7 @@ internal sealed class BotMarketSeller : IDisposable {
 				return averagePrice.HasValue ? new QuoteResult(MarketPricing.CreateQuote(averagePrice.Value, pricing), null) : new QuoteResult(null, $"aucune vente sur les {pricing.AverageDays} derniers jours");
 			case EPriceSource.HighestBuyOrder:
 			case EPriceSource.LowestSellOrder:
-				ulong? nameID = await GetItemNameIDAsync(marketHashName).ConfigureAwait(false);
-
-				if (!nameID.HasValue) {
-					return new QuoteResult(null, "identifiant de l'objet sur le marché introuvable, voir le log d'ASF");
-				}
-
-				OrderHistogram? histogram = await SteamMarket.GetOrderHistogramAsync(Bot, nameID.Value, Config.Country, Bot.WalletCurrency, delay).ConfigureAwait(false);
+				OrderHistogram? histogram = await SteamMarket.GetOrderBookAsync(Bot, marketHashName, Bot.WalletCurrency, delay).ConfigureAwait(false);
 
 				if (histogram == null) {
 					return new QuoteResult(null, "carnet d'ordres indisponible");

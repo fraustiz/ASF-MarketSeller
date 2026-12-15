@@ -1,7 +1,7 @@
 <Project>
 	<PropertyGroup>
 		<!-- Plugin version, overridden by the tag name when GitHub Actions builds a release -->
-		<Version>2.0.0</Version>
+		<Version>2.0.1</Version>
 
 		<!-- ASF release the plugin is compiled against: its ArchiSteamFarm.dll is downloaded on first build, see Directory.Build.targets -->
 		<ASFVersion>7.0.0.11</ASFVersion>

@@ -105,7 +105,7 @@ Exemple complet, avec les valeurs par défaut sauf `Enabled` :
 | `RepriceIntervalMinutes` | Réajustement périodique des annonces en cours (`0` = désactivé). |
 | `RepriceThresholdCents` | Écart minimum entre le prix actuel et le prix cible pour retirer puis remettre une annonce. |
 | `AutoConfirm` | Valide les annonces via l'authentificateur ASF. |
-| `Country` | Code pays envoyé à Steam pour lire le carnet d'ordres. |
+| `Country` | Inutilisé depuis le nouveau marché Steam (décembre 2026) : le carnet d'ordres suit la devise du portefeuille. Gardé pour ne pas casser les configurations existantes. |
 | `RequestDelayMilliseconds` | Pause entre deux requêtes au marché, partagée par tous les bots. Steam bloque vite les requêtes trop rapprochées. |
 
 ### Prix (`Pricing`)

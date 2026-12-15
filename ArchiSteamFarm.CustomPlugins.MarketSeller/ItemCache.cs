@@ -9,6 +9,7 @@ using ArchiSteamFarm.Steam.Data;
 
 namespace ArchiSteamFarm.CustomPlugins.MarketSeller;
 
+// NameID (item_nameid) is no longer needed since Steam's new market, kept so existing caches still load
 internal sealed record CachedItem(ulong NameID, EAssetType Type, EAssetRarity Rarity, uint RealAppID, string Name, string? IconHash = null);
 
 // Item details per market hash name, shared by all bots and persisted in ASF.db:
@@ -66,20 +67,6 @@ internal static class ItemCache {
 			ASF.GlobalDatabase.SaveToJsonStorage(StorageKey, snapshot);
 		} catch (Exception e) {
 			ASF.ArchiLogger.LogGenericWarningException(e);
-		}
-	}
-
-	internal static void SetNameID(string marketHashName, ulong nameID) {
-		ArgumentException.ThrowIfNullOrEmpty(marketHashName);
-		ArgumentOutOfRangeException.ThrowIfZero(nameID);
-
-		lock (ItemsLock) {
-			EnsureLoaded();
-
-			CachedItem? existing = Items.GetValueOrDefault(marketHashName);
-
-			Items[marketHashName] = existing != null ? existing with { NameID = nameID } : new CachedItem(nameID, EAssetType.Unknown, EAssetRarity.Unknown, 0, marketHashName);
-			Dirty = true;
 		}
 	}
 

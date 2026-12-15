@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
-using System.IO;
 using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ArchiSteamFarm.Steam;
@@ -28,6 +28,8 @@ internal sealed record OwnListing(ulong ListingID, uint AppID, ulong ContextID, 
 	internal EAssetType Type { get; init; }
 }
 
+internal sealed record ListingsPage(List<OwnListing> Listings, uint TotalCount);
+
 internal readonly record struct SellResult(bool Success, bool NeedsConfirmation, string? Message);
 
 public sealed class MarketRateLimitedException : Exception {
@@ -37,7 +39,7 @@ public sealed class MarketRateLimitedException : Exception {
 }
 
 // Every call goes through a single process-wide throttle, since Steam rate-limits the market per IP, not per account
-internal static partial class SteamMarket {
+internal static class SteamMarket {
 	internal static readonly TimeSpan RateLimitCooldown = TimeSpan.FromMinutes(15);
 
 	private const byte ListingsPageSize = 100;
@@ -47,10 +49,14 @@ internal static partial class SteamMarket {
 
 	private static readonly Uri CommunityURL = ArchiWebHandler.SteamCommunityURL;
 
-	// Steam's new market page loads everything client-side and no longer contains Market_LoadOrderSpread(item_nameid),
-	// this cookie asks for the classic page instead, same as the BoosterManager plugin does.
-	// Steam's firewall answers 429 to that page unless the request looks like a browser, hence SteamWafWorkarounds below.
-	private static readonly KeyValuePair<string, string>[] ClassicMarketHeaders = [new("Cookie", "bMarketOptOut=1")];
+	// Steam rebuilt its market in December 2026: /market/mylistings, /market/itemordershistogram and /market/removelisting are gone.
+	// The new site reads with queries (GET <route>?q=<action>&qp=<JSON array of arguments>) and writes with mutations
+	// (POST <route> with {"m":<action>,"mp":[arguments]}), the kind of request goes in the x-valve-request-type header.
+	// Both answer {"data":<result>}. /market/sellitem/ and /market/pricehistory/ still work as before.
+	private static readonly Uri ActionsURL = new(CommunityURL, "/market/actions");
+	private static readonly Uri OrderBookURL = new(CommunityURL, "/market/orderbook");
+	private static readonly KeyValuePair<string, string>[] QueryHeaders = [new("x-valve-request-type", "queryAction")];
+	private static readonly KeyValuePair<string, string>[] MutationHeaders = [new("x-valve-request-type", "mutationAction")];
 
 	// Market writes go through Steam's web application firewall, which wants browser-like headers, and are never retried to avoid duplicates
 	private const EWebRequestOptions MarketWriteOptions = ErrorTolerantOptions | EWebRequestOptions.SteamWafWorkarounds;
@@ -60,54 +66,31 @@ internal static partial class SteamMarket {
 
 	private static DateTime LastRequest = DateTime.MinValue;
 
-	internal static async Task<ulong?> GetItemNameIDAsync(Bot bot, string marketHashName, ushort delay) {
-		ArgumentNullException.ThrowIfNull(bot);
-		ArgumentException.ThrowIfNullOrEmpty(marketHashName);
-
-		Uri request = new(CommunityURL, $"/market/listings/{Asset.SteamAppID}/{Uri.EscapeDataString(marketHashName)}");
-
-		StreamResponse? response = await Throttled(delay, () => bot.ArchiWebHandler.WebBrowser.UrlGetToStream(request, ClassicMarketHeaders, requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.ReturnServerErrors | EWebRequestOptions.SteamWafWorkarounds)).ConfigureAwait(false);
-
-		if (response == null) {
-			return null;
-		}
-
-		await using (response.ConfigureAwait(false)) {
-			if (!IsSuccess(response.StatusCode) || (response.Content == null)) {
-				return null;
-			}
-
-			using StreamReader reader = new(response.Content);
-
-			string html = await reader.ReadToEndAsync(CancellationToken.None).ConfigureAwait(false);
-
-			Match match = ItemNameIDRegex().Match(html);
-
-			if (match.Success && ulong.TryParse(match.Groups["id"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong nameID) && (nameID > 0)) {
-				return nameID;
-			}
-
-			bot.ArchiLogger.LogGenericWarning($"Identifiant introuvable dans la page du marché de {marketHashName} (HTTP {(int) response.StatusCode}, {html.Length} caractères), Steam a peut-être changé cette page");
-
-			return null;
-		}
-	}
-
 	internal static async Task<List<OwnListing>?> GetMyListingsAsync(Bot bot, ushort delay) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		List<OwnListing> result = [];
 
 		for (uint start = 0; ; start += ListingsPageSize) {
-			Uri request = new(CommunityURL, $"/market/mylistings?norender=1&l=english&start={start}&count={ListingsPageSize}");
+			// English type lines, see ItemClassifier
+			Uri request = BuildQueryURL(ActionsURL, "QueryMyListings", $"[{start},{ListingsPageSize},{{\"category\":\"active\",\"bGetAllData\":true}}]", "english");
 
-			ObjectResponse<JsonElement>? response = await Throttled(delay, () => bot.ArchiWebHandler.UrlGetToJsonObjectWithSession<JsonElement>(request, requestOptions: ErrorTolerantOptions)).ConfigureAwait(false);
+			ObjectResponse<JsonElement>? response = await Throttled(delay, () => bot.ArchiWebHandler.UrlGetToJsonObjectWithSession<JsonElement>(request, QueryHeaders, requestOptions: ErrorTolerantOptions)).ConfigureAwait(false);
 
-			if (response?.Content is not { ValueKind: JsonValueKind.Object } json || !GetBool(json, "success")) {
+			if (!TryGetData(response, out JsonElement data)) {
+				bot.ArchiLogger.LogGenericWarning($"Pas de réponse lisible de Steam pour la liste de tes annonces (HTTP {(response != null ? (int) response.StatusCode : 0)})");
+
 				return null;
 			}
 
-			List<OwnListing>? page = ParseListings(json);
+			// EResult, 1 is OK, 21 (NotLoggedOn) when the session expired
+			if (GetUInt(data, "eResult") is { } eResult and not 1) {
+				bot.ArchiLogger.LogGenericWarning($"Steam a refusé la lecture de tes annonces (EResult {eResult})");
+
+				return null;
+			}
+
+			ListingsPage? page = ParseListings(data);
 
 			if (page == null) {
 				bot.ArchiLogger.LogGenericWarning("Format de réponse inattendu pour la liste de tes annonces Steam");
@@ -115,42 +98,36 @@ internal static partial class SteamMarket {
 				return null;
 			}
 
-			result.AddRange(page);
+			result.AddRange(page.Listings);
 
-			uint totalCount = GetUInt(json, "total_count") ?? 0;
-
-			if ((page.Count == 0) || (start + ListingsPageSize >= totalCount)) {
+			if ((page.Listings.Count == 0) || (start + ListingsPageSize >= page.TotalCount)) {
 				return result;
 			}
 		}
 	}
 
-	internal static async Task<OrderHistogram?> GetOrderHistogramAsync(Bot bot, ulong itemNameID, string country, ECurrencyCode currency, ushort delay) {
+	// The order book is in the currency of the session's wallet
+	internal static async Task<OrderHistogram?> GetOrderBookAsync(Bot bot, string marketHashName, ECurrencyCode currency, ushort delay) {
 		ArgumentNullException.ThrowIfNull(bot);
-		ArgumentOutOfRangeException.ThrowIfZero(itemNameID);
-		ArgumentException.ThrowIfNullOrEmpty(country);
+		ArgumentException.ThrowIfNullOrEmpty(marketHashName);
 
-		Uri request = new(CommunityURL, $"/market/itemordershistogram?country={country}&language=english&currency={(uint) currency}&item_nameid={itemNameID}&two_factor=0");
+		Uri request = BuildQueryURL(OrderBookURL, "Load", $"[{Asset.SteamAppID},{EncodeJsonString(marketHashName)}]");
 
-		ObjectResponse<JsonElement>? response = await Throttled(delay, () => bot.ArchiWebHandler.WebBrowser.UrlGetToJsonObject<JsonElement>(request, requestOptions: ErrorTolerantOptions)).ConfigureAwait(false);
+		ObjectResponse<JsonElement>? response = await Throttled(delay, () => bot.ArchiWebHandler.WebBrowser.UrlGetToJsonObject<JsonElement>(request, QueryHeaders, requestOptions: ErrorTolerantOptions)).ConfigureAwait(false);
 
-		if (response?.Content is not { ValueKind: JsonValueKind.Object } json || !GetBool(json, "success")) {
+		if (!TryGetData(response, out JsonElement data)) {
 			return null;
 		}
 
-		ImmutableArray<SellOrderLevel>.Builder graph = ImmutableArray.CreateBuilder<SellOrderLevel>();
+		OrderHistogram? book = ParseOrderBook(data, out uint? bookCurrency);
 
-		if (TryGetMember(json, "sell_order_graph", out JsonElement graphJson) && (graphJson.ValueKind == JsonValueKind.Array)) {
-			foreach (JsonElement level in graphJson.EnumerateArray()) {
-				if ((level.ValueKind != JsonValueKind.Array) || (level.GetArrayLength() < 2) || !TryGetDecimal(level[0], out decimal price) || !TryGetDecimal(level[1], out decimal cumulativeQuantity)) {
-					continue;
-				}
+		if ((book != null) && bookCurrency.HasValue && (bookCurrency.Value != (uint) currency)) {
+			bot.ArchiLogger.LogGenericWarning($"Carnet d'ordres de {marketHashName} dans la devise {bookCurrency.Value} au lieu de {currency}, ignoré");
 
-				graph.Add(new SellOrderLevel(MarketPricing.ToCents(price), (uint) Math.Clamp(cumulativeQuantity, 0, uint.MaxValue)));
-			}
+			return null;
 		}
 
-		return new OrderHistogram(GetUInt(json, "highest_buy_order"), GetUInt(json, "lowest_sell_order"), graph.ToImmutable());
+		return book;
 	}
 
 	internal static async Task<List<PriceHistoryEntry>?> GetPriceHistoryAsync(Bot bot, string marketHashName, ushort delay) {
@@ -188,10 +165,19 @@ internal static partial class SteamMarket {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentOutOfRangeException.ThrowIfZero(listingID);
 
-		Uri request = new(CommunityURL, $"/market/removelisting/{listingID}");
+		string body = $"{{\"m\":\"CancelSellListing\",\"mp\":[\"{listingID.ToString(CultureInfo.InvariantCulture)}\"]}}";
 		Uri referer = new(CommunityURL, "/market/");
 
-		return await Throttled(delay, () => bot.ArchiWebHandler.UrlPostWithSession(request, referer: referer, requestOptions: EWebRequestOptions.SteamWafWorkarounds, maxTries: 1)).ConfigureAwait(false);
+		ObjectResponse<JsonElement>? response = await Throttled(
+			delay, async () => {
+				using StringContent content = new(body, Encoding.UTF8, "application/json");
+
+				return await bot.ArchiWebHandler.WebBrowser.UrlPostToJsonObject<JsonElement, StringContent>(ActionsURL, MutationHeaders, content, referer, ErrorTolerantOptions, 1).ConfigureAwait(false);
+			}
+		).ConfigureAwait(false);
+
+		// EResult, 1 is OK
+		return TryGetData(response, out JsonElement data) && (data.ValueKind == JsonValueKind.Number) && data.TryGetUInt64(out ulong eResult) && (eResult == 1);
 	}
 
 	internal static async Task<SellResult> SellItemAsync(Bot bot, ulong assetID, uint amount, uint sellerPrice, ushort delay) {
@@ -227,14 +213,68 @@ internal static partial class SteamMarket {
 		return new SellResult(GetBool(json, "success"), GetBool(json, "requires_confirmation") || GetBool(json, "needs_mobile_confirmation"), GetString(json, "message"));
 	}
 
-	internal static List<OwnListing>? ParseListings(JsonElement json) {
-		if (TryGetMember(json, "listings", out JsonElement listings) && (listings.ValueKind == JsonValueKind.Array)) {
-			return ParseListingsJson(json, listings);
+	// data of QueryMyListings: {"eResult":1,"rgItems":[{"listing":{...},"description":{...}}],"cTotal":9}
+	internal static ListingsPage? ParseListings(JsonElement data) {
+		if (!TryGetMember(data, "rgItems", out JsonElement items) || (items.ValueKind != JsonValueKind.Array)) {
+			return null;
 		}
 
-		string? html = GetString(json, "results_html");
+		List<OwnListing> result = [];
 
-		return html != null ? ParseListingsHtml(json, html) : null;
+		foreach (JsonElement item in items.EnumerateArray()) {
+			if (!TryGetMember(item, "listing", out JsonElement listing) || (listing.ValueKind != JsonValueKind.Object) || !TryGetMember(listing, "asset", out JsonElement asset) || (asset.ValueKind != JsonValueKind.Object)) {
+				continue;
+			}
+
+			ulong? listingID = GetULong(listing, "listingid");
+			uint? appID = GetUInt(asset, "appid");
+			ulong? contextID = GetULong(asset, "contextid");
+			ulong? assetID = GetULong(asset, "id");
+
+			// "price" is what we receive, "fee" is the sum of Steam and publisher fees
+			uint? sellerPrice = GetUInt(listing, "price");
+			uint? fee = GetUInt(listing, "fee");
+
+			if (listingID is not > 0 || appID is not > 0 || contextID is not > 0 || assetID is not > 0 || sellerPrice is not > 0 || !fee.HasValue) {
+				continue;
+			}
+
+			JsonElement? description = TryGetMember(item, "description", out JsonElement descriptionJson) && (descriptionJson.ValueKind == JsonValueKind.Object) ? descriptionJson : null;
+
+			result.Add(WithDescription(new OwnListing(listingID.Value, appID.Value, contextID.Value, assetID.Value, null, sellerPrice.Value + fee.Value, sellerPrice.Value), description));
+		}
+
+		return new ListingsPage(result, GetUInt(data, "cTotal") ?? (uint) result.Count);
+	}
+
+	// data of /market/orderbook Load: {"success":true,"data":{"amtMaxBuyOrder":59,"amtMinSellOrder":61,"eCurrency":3,"rgCompactSellOrders":[price,quantity,price,quantity,...],...}}
+	// Prices are in cents (what the buyer pays), quantities are per price level and not cumulative
+	internal static OrderHistogram? ParseOrderBook(JsonElement data, out uint? currency) {
+		currency = null;
+
+		if (!GetBool(data, "success") || !TryGetMember(data, "data", out JsonElement book) || (book.ValueKind != JsonValueKind.Object)) {
+			return null;
+		}
+
+		currency = GetUInt(book, "eCurrency");
+
+		ImmutableArray<SellOrderLevel>.Builder graph = ImmutableArray.CreateBuilder<SellOrderLevel>();
+
+		if (TryGetMember(book, "rgCompactSellOrders", out JsonElement sellOrders) && (sellOrders.ValueKind == JsonValueKind.Array)) {
+			uint cumulativeQuantity = 0;
+			int length = sellOrders.GetArrayLength();
+
+			for (int i = 0; i + 1 < length; i += 2) {
+				if ((sellOrders[i].ValueKind != JsonValueKind.Number) || !sellOrders[i].TryGetUInt64(out ulong price) || (price is 0 or > uint.MaxValue) || (sellOrders[i + 1].ValueKind != JsonValueKind.Number) || !sellOrders[i + 1].TryGetUInt64(out ulong quantity)) {
+					continue;
+				}
+
+				cumulativeQuantity = (uint) Math.Min(uint.MaxValue, cumulativeQuantity + quantity);
+				graph.Add(new SellOrderLevel((uint) price, cumulativeQuantity));
+			}
+		}
+
+		return new OrderHistogram(GetUInt(book, "amtMaxBuyOrder") is > 0 and var buy ? buy : null, GetUInt(book, "amtMinSellOrder") is > 0 and var sell ? sell : null, graph.ToImmutable());
 	}
 
 	internal static bool TryParseHistoryDate(string? text, out DateTime date) {
@@ -287,28 +327,6 @@ internal static partial class SteamMarket {
 		};
 	}
 
-	private static bool IsSuccess(HttpStatusCode statusCode) => (int) statusCode is >= 200 and < 300;
-
-	[GeneratedRegex(@"Market_LoadOrderSpread\(\s*(?<id>\d+)\s*\)", RegexOptions.CultureInvariant)]
-	private static partial Regex ItemNameIDRegex();
-
-	// The "assets" object maps appid -> contextid -> assetid -> item description
-	private static JsonElement? LookupAsset(JsonElement json, uint appID, ulong contextID, ulong assetID) {
-		if (!TryGetMember(json, "assets", out JsonElement assets) || (assets.ValueKind != JsonValueKind.Object)) {
-			return null;
-		}
-
-		if (!TryGetMember(assets, appID.ToString(CultureInfo.InvariantCulture), out JsonElement app) || (app.ValueKind != JsonValueKind.Object)) {
-			return null;
-		}
-
-		if (!TryGetMember(app, contextID.ToString(CultureInfo.InvariantCulture), out JsonElement context) || (context.ValueKind != JsonValueKind.Object)) {
-			return null;
-		}
-
-		return TryGetMember(context, assetID.ToString(CultureInfo.InvariantCulture), out JsonElement asset) && (asset.ValueKind == JsonValueKind.Object) ? asset : null;
-	}
-
 	private static OwnListing WithDescription(OwnListing listing, JsonElement? description) {
 		string? marketHashName = listing.MarketHashName ?? (description.HasValue ? GetString(description.Value, "market_hash_name") : null);
 
@@ -329,83 +347,48 @@ internal static partial class SteamMarket {
 		};
 	}
 
-	[GeneratedRegex(@"<span[^>]*\stitle=""[^""]*""[^>]*>\s*\(?(?<price>[^<()]*?\d[^<()]*?)\)?\s*</span>", RegexOptions.CultureInvariant)]
-	private static partial Regex ListingPriceRegex();
+	private static Uri BuildQueryURL(Uri route, string action, string parameters, string? language = null) {
+		string languageParameter = language != null ? $"l={language}&" : "";
 
-	private static List<OwnListing> ParseListingsHtml(JsonElement json, string html) {
-		List<OwnListing> result = [];
-
-		MatchCollection removeLinks = RemoveListingRegex().Matches(html);
-
-		foreach (Match removeLink in removeLinks) {
-			if (!ulong.TryParse(removeLink.Groups["listing"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong listingID) ||
-				!uint.TryParse(removeLink.Groups["app"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint appID) ||
-				!ulong.TryParse(removeLink.Groups["context"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong contextID) ||
-				!ulong.TryParse(removeLink.Groups["asset"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong assetID)) {
-				continue;
-			}
-
-			// Row of this listing: from its id until the next listing row
-			int rowStart = html.IndexOf($"id=\"mylisting_{listingID}\"", StringComparison.Ordinal);
-
-			if (rowStart < 0) {
-				continue;
-			}
-
-			int rowEnd = html.IndexOf("id=\"mylisting_", rowStart + 1, StringComparison.Ordinal);
-			string row = rowEnd > rowStart ? html[rowStart..rowEnd] : html[rowStart..];
-
-			int priceStart = row.IndexOf("market_listing_price", StringComparison.Ordinal);
-
-			if (priceStart < 0) {
-				continue;
-			}
-
-			MatchCollection prices = ListingPriceRegex().Matches(row, priceStart);
-
-			// First price is what the buyer pays, second one (in parentheses) is what we receive
-			if ((prices.Count < 2) || !TryParseDisplayedPrice(prices[0].Groups["price"].Value, out uint buyerPrice) || !TryParseDisplayedPrice(prices[1].Groups["price"].Value, out uint sellerPrice)) {
-				continue;
-			}
-
-			result.Add(WithDescription(new OwnListing(listingID, appID, contextID, assetID, null, buyerPrice, sellerPrice), LookupAsset(json, appID, contextID, assetID)));
-		}
-
-		return result;
+		return new Uri($"{route}?{languageParameter}q={action}&qp={Uri.EscapeDataString(parameters)}");
 	}
 
-	private static List<OwnListing> ParseListingsJson(JsonElement json, JsonElement listings) {
-		List<OwnListing> result = [];
+	// Done by hand, JSON serialization of arbitrary objects isn't available in ASF's trimmed build
+	internal static string EncodeJsonString(string text) {
+		ArgumentNullException.ThrowIfNull(text);
 
-		foreach (JsonElement listing in listings.EnumerateArray()) {
-			if ((listing.ValueKind != JsonValueKind.Object) || !TryGetMember(listing, "asset", out JsonElement asset) || (asset.ValueKind != JsonValueKind.Object)) {
-				continue;
+		StringBuilder builder = new(text.Length + 2);
+		builder.Append('"');
+
+		foreach (char character in text) {
+			switch (character) {
+				case '"':
+					builder.Append("\\\"");
+
+					break;
+				case '\\':
+					builder.Append("\\\\");
+
+					break;
+				case < ' ':
+					builder.Append(CultureInfo.InvariantCulture, $"\\u{(int) character:x4}");
+
+					break;
+				default:
+					builder.Append(character);
+
+					break;
 			}
-
-			ulong? listingID = GetULong(listing, "listingid");
-			uint? appID = GetUInt(asset, "appid");
-			ulong? contextID = GetULong(asset, "contextid");
-			ulong? assetID = GetULong(asset, "id");
-
-			// "price" is what we receive, "fee" is the sum of Steam and publisher fees
-			uint? sellerPrice = GetUInt(listing, "price");
-			uint? fee = GetUInt(listing, "fee");
-
-			if (listingID is not > 0 || appID is not > 0 || contextID is not > 0 || assetID is not > 0 || sellerPrice is not > 0 || !fee.HasValue) {
-				continue;
-			}
-
-			// The listing's own "asset" usually carries the full description, the top-level "assets" object is the fallback
-			JsonElement? description = TryGetMember(asset, "type", out _) ? asset : LookupAsset(json, appID.Value, contextID.Value, assetID.Value) ?? asset;
-
-			result.Add(WithDescription(new OwnListing(listingID.Value, appID.Value, contextID.Value, assetID.Value, GetString(asset, "market_hash_name"), sellerPrice.Value + fee.Value, sellerPrice.Value), description));
 		}
 
-		return result;
+		return builder.Append('"').ToString();
 	}
 
-	[GeneratedRegex(@"RemoveMarketListing\(\s*'mylisting'\s*,\s*'(?<listing>\d+)'\s*,\s*(?<app>\d+)\s*,\s*'(?<context>\d+)'\s*,\s*'(?<asset>\d+)'\s*\)", RegexOptions.CultureInvariant)]
-	private static partial Regex RemoveListingRegex();
+	private static bool TryGetData(ObjectResponse<JsonElement>? response, out JsonElement data) {
+		data = default;
+
+		return response?.Content is { ValueKind: JsonValueKind.Object } json && TryGetMember(json, "data", out data);
+	}
 
 	private static async Task<T> Throttled<T>(ushort delay, Func<Task<T>> request) {
 		await RequestsSemaphore.WaitAsync().ConfigureAwait(false);
@@ -443,25 +426,6 @@ internal static partial class SteamMarket {
 		} finally {
 			RequestsSemaphore.Release();
 		}
-	}
-
-	// Keeps digits only, displayed prices always have 2 decimals for the currencies Steam uses on the market ("0,05€", "$1,234.56")
-	private static bool TryParseDisplayedPrice(string text, out uint cents) {
-		cents = 0;
-
-		foreach (char character in text) {
-			if (!char.IsAsciiDigit(character)) {
-				continue;
-			}
-
-			if (cents > (uint.MaxValue - 9) / 10) {
-				return false;
-			}
-
-			cents = (cents * 10) + (uint) (character - '0');
-		}
-
-		return cents > 0;
 	}
 
 	// JsonElement.TryGetProperty() is trimmed away from ASF's Docker image (trimmed build), so properties are looked up by hand
