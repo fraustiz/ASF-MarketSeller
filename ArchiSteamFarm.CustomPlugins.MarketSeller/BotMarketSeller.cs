@@ -19,6 +19,9 @@ internal readonly record struct QuoteResult(PriceQuote? Quote, string? Reason, u
 internal sealed class BotMarketSeller : IDisposable {
 	private const byte ConfirmationBatchSize = 10;
 
+	// EMobileConfirmationType.MarketListingPrice, newer than the SteamKit2 shipped with ASF 7.0 (ASF logs it as an unknown value, but handles it)
+	private const EMobileConfirmationType MarketListingPriceConfirmation = (EMobileConfirmationType) 14;
+
 	private static readonly TimeSpan InitialSellDelay = TimeSpan.FromMinutes(5);
 	private static readonly TimeSpan RelistDelay = TimeSpan.FromSeconds(5);
 
@@ -164,15 +167,15 @@ internal sealed class BotMarketSeller : IDisposable {
 		return null;
 	}
 
-	// Returns the number of confirmed listings, or null when they have to be confirmed manually
-	private async Task<uint?> ConfirmListingsAsync() {
+	// Returns the number of confirmed listings (or price changes), or null when they have to be confirmed manually
+	private async Task<uint?> ConfirmListingsAsync(EMobileConfirmationType type = EMobileConfirmationType.MarketListing) {
 		if (!Config.AutoConfirm || !Bot.HasMobileAuthenticator) {
 			return null;
 		}
 
 		ProgressTracker.Update("Confirmation des annonces");
 
-		(bool success, IReadOnlyCollection<Confirmation>? handledConfirmations, string message) = await Bot.Actions.HandleTwoFactorAuthenticationConfirmations(true, EMobileConfirmationType.MarketListing, waitIfNeeded: true).ConfigureAwait(false);
+		(bool success, IReadOnlyCollection<Confirmation>? handledConfirmations, string message) = await Bot.Actions.HandleTwoFactorAuthenticationConfirmations(true, type, waitIfNeeded: true).ConfigureAwait(false);
 
 		if (!success) {
 			Bot.ArchiLogger.LogGenericWarning($"Confirmation des annonces : {message}");
@@ -309,11 +312,14 @@ internal sealed class BotMarketSeller : IDisposable {
 		List<RepriceLine> lines = [];
 		DateTime? rateLimitedUntil = null;
 
+		bool needsManualConfirmation = false;
+
 		RepriceRunResult Finish(string? error = null, SellRunResult? relist = null) => new() {
 			Currency = currency,
 			Error = error,
 			FinishedAt = DateTime.UtcNow,
 			Lines = lines,
+			NeedsManualConfirmation = needsManualConfirmation,
 			Operation = operation,
 			RateLimitedUntil = rateLimitedUntil,
 			Relist = relist,
@@ -328,6 +334,7 @@ internal sealed class BotMarketSeller : IDisposable {
 
 		Dictionary<string, PriceQuote> quotes = new(StringComparer.Ordinal);
 		uint removed = 0;
+		uint priceChangesToConfirm = 0;
 
 		try {
 			ProgressTracker.Update("Lecture de tes annonces");
@@ -416,6 +423,29 @@ internal sealed class BotMarketSeller : IDisposable {
 						continue;
 					}
 
+					// Steam changes the price of a listing in place, the listing is only withdrawn and listed again while its price change cooldown runs
+					if (!dryRun && !priceLocked && (listing.CurrencyID > 0) && (listing.CanRepriceAt is not { } canRepriceAt || (canRepriceAt <= DateTime.UtcNow))) {
+						ProgressTracker.Update("Changement des prix", done, (uint) managedListings.Count, name);
+
+						PriceUpdateResult? update = await SteamMarket.UpdateListingPriceAsync(Bot, listing.ListingID, quote.SellerPrice, listing.CurrencyID, Config.RequestDelayMilliseconds).ConfigureAwait(false);
+
+						if (update is { Success: true }) {
+							if (update.Value.NeedsConfirmation) {
+								priceChangesToConfirm++;
+							}
+
+							lines.Add(CreateLine(listing, ERepriceStatus.Repriced, quote.BuyerPrice));
+
+							continue;
+						}
+
+						if (update is not { CooldownSeconds: not null }) {
+							lines.Add(CreateLine(listing, ERepriceStatus.Failed, quote.BuyerPrice, update.HasValue ? $"Steam a refusé le changement de prix (EResult {update.Value.EResult})" : "pas de réponse de Steam au changement de prix"));
+
+							continue;
+						}
+					}
+
 					if (!dryRun) {
 						ProgressTracker.Update("Retrait des annonces", done, (uint) managedListings.Count, name);
 
@@ -436,6 +466,11 @@ internal sealed class BotMarketSeller : IDisposable {
 		} finally {
 			// Items learned from hand-made listings
 			ItemCache.Save();
+		}
+
+		// Lower prices only apply once confirmed
+		if (priceChangesToConfirm > 0) {
+			needsManualConfirmation = !(await ConfirmListingsAsync(MarketListingPriceConfirmation).ConfigureAwait(false)).HasValue;
 		}
 
 		if (dryRun || (removed == 0)) {

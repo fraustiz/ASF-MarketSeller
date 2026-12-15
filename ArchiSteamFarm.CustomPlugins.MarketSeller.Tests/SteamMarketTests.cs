@@ -25,7 +25,7 @@ internal sealed class SteamMarketTests {
 				"cTotal": 9,
 				"rgItems": [
 					{
-						"listing": { "listingid": "123", "price": "64", "fee": "9", "asset": { "appid": 753, "contextid": "6", "id": "456", "amount": "1" } },
+						"listing": { "listingid": "123", "price": "64", "fee": "9", "currencyid": "2003", "time_can_reprice": 1796245044, "asset": { "appid": 753, "contextid": "6", "id": "456", "amount": "1" } },
 						"description": { "appid": 753, "market_hash_name": "1581770-The Circle (Foil)", "name": "The Circle (Foil)", "type": "SpellForce: Conquest of Eo Foil Trading Card", "icon_url": "abc", "market_fee_app": 1581770 },
 						"market_low": 72
 					}
@@ -40,7 +40,7 @@ internal sealed class SteamMarketTests {
 		Assert.IsNotNull(page);
 		Assert.AreEqual(9U, page.TotalCount);
 		Assert.HasCount(1, page.Listings);
-		Assert.AreEqual(new OwnListing(123, 753, 6, 456, "1581770-The Circle (Foil)", 73, 64) { IconHash = "abc", Name = "The Circle (Foil)", Rarity = EAssetRarity.Common, RealAppID = 1581770, Type = EAssetType.FoilTradingCard }, page.Listings[0]);
+		Assert.AreEqual(new OwnListing(123, 753, 6, 456, "1581770-The Circle (Foil)", 73, 64) { CanRepriceAt = DateTime.UnixEpoch.AddSeconds(1796245044), CurrencyID = 2003, IconHash = "abc", Name = "The Circle (Foil)", Rarity = EAssetRarity.Common, RealAppID = 1581770, Type = EAssetType.FoilTradingCard }, page.Listings[0]);
 	}
 
 	[TestMethod]
@@ -95,6 +95,19 @@ internal sealed class SteamMarketTests {
 		using JsonDocument document = JsonDocument.Parse("""{ "success": false }""");
 
 		Assert.IsNull(SteamMarket.ParseOrderBook(document.RootElement, out _));
+	}
+
+	[TestMethod]
+	public void PriceUpdateIsParsed() {
+		using JsonDocument lowered = JsonDocument.Parse("""{ "eResult": 1, "eUpdateResult": 1, "bRequiresConfirmation": true, "eConfirmationMethod": 2, "nPrice": 63 }""");
+		using JsonDocument raised = JsonDocument.Parse("""{ "eResult": 1, "eUpdateResult": 1, "bRequiresConfirmation": false, "nPrice": 70 }""");
+		using JsonDocument cooldown = JsonDocument.Parse("""{ "eResult": 1, "eUpdateResult": 84, "csecCooldown": 3600 }""");
+		using JsonDocument refused = JsonDocument.Parse("""{ "eResult": 8 }""");
+
+		Assert.AreEqual(new PriceUpdateResult(true, true, null, 1), SteamMarket.ParsePriceUpdate(lowered.RootElement));
+		Assert.AreEqual(new PriceUpdateResult(true, false, null, 1), SteamMarket.ParsePriceUpdate(raised.RootElement));
+		Assert.AreEqual(new PriceUpdateResult(false, false, 3600, 84), SteamMarket.ParsePriceUpdate(cooldown.RootElement));
+		Assert.AreEqual(new PriceUpdateResult(false, false, null, 8), SteamMarket.ParsePriceUpdate(refused.RootElement));
 	}
 
 	[TestMethod]

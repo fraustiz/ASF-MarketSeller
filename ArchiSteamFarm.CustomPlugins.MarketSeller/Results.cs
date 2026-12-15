@@ -105,6 +105,7 @@ public sealed record RepriceRunResult {
 	public string? Error { get; init; }
 	public required DateTime FinishedAt { get; init; }
 	public IReadOnlyList<RepriceLine> Lines { get; init; } = [];
+	public bool NeedsManualConfirmation { get; init; }
 	public required EOperation Operation { get; init; }
 	public DateTime? RateLimitedUntil { get; init; }
 	public SellRunResult? Relist { get; init; }

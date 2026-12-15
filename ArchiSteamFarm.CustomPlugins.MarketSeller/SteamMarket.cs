@@ -23,6 +23,11 @@ internal sealed record OwnListing(ulong ListingID, uint AppID, ulong ContextID, 
 	// Read from the item description attached to the listing, see ItemClassifier
 	internal string? IconHash { get; init; }
 	internal string? Name { get; init; }
+
+	// From the listing itself: the price can only be changed again once its cooldown is over
+	internal DateTime? CanRepriceAt { get; init; }
+	internal uint CurrencyID { get; init; }
+
 	internal EAssetRarity Rarity { get; init; }
 	internal uint RealAppID { get; init; }
 	internal EAssetType Type { get; init; }
@@ -31,6 +36,9 @@ internal sealed record OwnListing(ulong ListingID, uint AppID, ulong ContextID, 
 internal sealed record ListingsPage(List<OwnListing> Listings, uint TotalCount);
 
 internal readonly record struct SellResult(bool Success, bool NeedsConfirmation, string? Message);
+
+// Answer to UpdateSellListingPrice, CooldownSeconds is set when Steam refuses because the price was changed recently (EResult 84)
+internal readonly record struct PriceUpdateResult(bool Success, bool NeedsConfirmation, uint? CooldownSeconds, uint? EResult);
 
 public sealed class MarketRateLimitedException : Exception {
 	public MarketRateLimitedException() { }
@@ -180,6 +188,45 @@ internal static class SteamMarket {
 		return TryGetData(response, out JsonElement data) && (data.ValueKind == JsonValueKind.Number) && data.TryGetUInt64(out ulong eResult) && (eResult == 1);
 	}
 
+	// sellerPrice is what we receive per unit, like for sellitem. Lowering a price needs a mobile confirmation (EMobileConfirmationType.MarketListingPrice)
+	internal static async Task<PriceUpdateResult?> UpdateListingPriceAsync(Bot bot, ulong listingID, uint sellerPrice, uint currencyID, ushort delay) {
+		ArgumentNullException.ThrowIfNull(bot);
+		ArgumentOutOfRangeException.ThrowIfZero(listingID);
+		ArgumentOutOfRangeException.ThrowIfZero(sellerPrice);
+		ArgumentOutOfRangeException.ThrowIfZero(currencyID);
+
+		string body = string.Create(CultureInfo.InvariantCulture, $"{{\"m\":\"UpdateSellListingPrice\",\"mp\":[\"{listingID}\",{sellerPrice},{currencyID}]}}");
+		Uri referer = new(CommunityURL, "/market/");
+
+		ObjectResponse<JsonElement>? response = await Throttled(
+			delay, async () => {
+				using StringContent content = new(body, Encoding.UTF8, "application/json");
+
+				return await bot.ArchiWebHandler.WebBrowser.UrlPostToJsonObject<JsonElement, StringContent>(ActionsURL, MutationHeaders, content, referer, ErrorTolerantOptions, 1).ConfigureAwait(false);
+			}
+		).ConfigureAwait(false);
+
+		return TryGetData(response, out JsonElement data) ? ParsePriceUpdate(data) : null;
+	}
+
+	// data of UpdateSellListingPrice: {"eResult":1,"eUpdateResult":1,"bRequiresConfirmation":true,"eConfirmationMethod":2,"nPrice":63,"csecCooldown":...}
+	internal static PriceUpdateResult? ParsePriceUpdate(JsonElement data) {
+		if (data.ValueKind != JsonValueKind.Object) {
+			return null;
+		}
+
+		uint? eResult = GetUInt(data, "eResult");
+
+		// The outcome of the update itself is in eUpdateResult when the call went through
+		uint? outcome = eResult == 1 ? GetUInt(data, "eUpdateResult") : eResult;
+
+		return outcome switch {
+			1 => new PriceUpdateResult(true, GetBool(data, "bRequiresConfirmation"), null, 1),
+			84 => new PriceUpdateResult(false, false, GetUInt(data, "csecCooldown") ?? 0, 84),
+			_ => new PriceUpdateResult(false, false, null, outcome)
+		};
+	}
+
 	internal static async Task<SellResult> SellItemAsync(Bot bot, ulong assetID, uint amount, uint sellerPrice, ushort delay) {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentOutOfRangeException.ThrowIfZero(assetID);
@@ -241,7 +288,14 @@ internal static class SteamMarket {
 
 			JsonElement? description = TryGetMember(item, "description", out JsonElement descriptionJson) && (descriptionJson.ValueKind == JsonValueKind.Object) ? descriptionJson : null;
 
-			result.Add(WithDescription(new OwnListing(listingID.Value, appID.Value, contextID.Value, assetID.Value, null, sellerPrice.Value + fee.Value, sellerPrice.Value), description));
+			ulong? canRepriceAt = GetULong(listing, "time_can_reprice");
+
+			result.Add(
+				WithDescription(new OwnListing(listingID.Value, appID.Value, contextID.Value, assetID.Value, null, sellerPrice.Value + fee.Value, sellerPrice.Value), description) with {
+					CanRepriceAt = canRepriceAt is > 0 and <= int.MaxValue ? DateTime.UnixEpoch.AddSeconds(canRepriceAt.Value) : null,
+					CurrencyID = GetUInt(listing, "currencyid") ?? 0
+				}
+			);
 		}
 
 		return new ListingsPage(result, GetUInt(data, "cTotal") ?? (uint) result.Count);

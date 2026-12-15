@@ -93,7 +93,7 @@ internal static class ReportFormatter {
 
 		string summary = $"{result.Lines.Count} annonce(s) en vente, {managed} gérée(s) dont {result.Lines.Count(static line => (line.Status != ERepriceStatus.Ignored) && !line.CreatedByPlugin)} créée(s) à la main : {Count(result.Lines, ERepriceStatus.Repriced)} {verb} réajustée(s), {Count(result.Lines, ERepriceStatus.Withdrawn)} {verb} retirée(s), {Count(result.Lines, ERepriceStatus.Unchanged) + Count(result.Lines, ERepriceStatus.Kept)} inchangée(s), {Count(result.Lines, ERepriceStatus.Skipped)} sans prix de référence, {Count(result.Lines, ERepriceStatus.Failed)} échec(s). {ignored} non gérée(s).";
 
-		return AppendNotices(summary, result.RateLimitedUntil, false);
+		return AppendNotices(summary, result.RateLimitedUntil, result.NeedsManualConfirmation);
 	}
 
 	private static string AppendDetails(string summary, IEnumerable<string> details) {
@@ -123,7 +123,7 @@ internal static class ReportFormatter {
 		}
 
 		if (needsManualConfirmation) {
-			summary += " Confirme les annonces dans l'application Steam Mobile.";
+			summary += " Confirme les annonces et les baisses de prix dans l'application Steam Mobile.";
 		}
 
 		return summary;
